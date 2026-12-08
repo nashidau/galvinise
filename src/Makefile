@@ -10,9 +10,10 @@ ifndef CFLAGS
 CFLAGS=-Wall -O2 -g3 -std=c2x
 endif
 
-include ../config.mk
+-include ../config.mk
 
-LUA_VERSION=lua5.3
+# Normally set by ../configure; fall back to the unversioned package.
+LUA_VERSION ?= lua
 
 USE_ONION ?= n
 ifeq (${USE_ONION}, y)
@@ -66,4 +67,4 @@ tags:
 	ctags -R .
 
 clean:
-	rm -f *.o **/*.o galv
+	rm -f main.o ${srcs-y} blam_onion.o ${TESTS} libgalv.a galv check

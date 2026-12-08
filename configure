@@ -14,14 +14,21 @@ else
   echo "USE_ONION=n" >> config.mk
 fi
 
-if pkg-config --exists lua5.4 ; then
-  echo "Lua Version: 5.4"
-  echo "LUA_VERSION=lua5.4" >> config.mk
-elif pkg-config --exists lua5.3 ; then
-  echo "Lua Version: 5.3"
-  echo "LUA_VERSION=lua5.3" >> config.mk
+# Use the newest Lua that pkg-config knows about.
+LUA_VERSION=
+for pkg in lua5.5 lua-5.5 lua5.4 lua-5.4 lua5.3 lua-5.3 lua; do
+  if pkg-config --exists $pkg ; then
+    LUA_VERSION=$pkg
+    break
+  fi
+done
+
+if [ -n "$LUA_VERSION" ]; then
+  echo "Lua: $LUA_VERSION ($(pkg-config --modversion $LUA_VERSION))"
+  echo "LUA_VERSION=$LUA_VERSION" >> config.mk
 else
-  echo "Please insteall Lua 5.3 or 5.4"
+  echo "Please install Lua 5.3 or newer"
+  exit 1
 fi
 
 exit 0

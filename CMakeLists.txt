@@ -17,9 +17,12 @@ include(FindPkgConfig)
 pkg_check_modules(TALLOC REQUIRED talloc)
 pkg_check_modules(CHECK check)
 
-pkg_search_module(LUA lua5.4 lua5.3)
+# First match wins: newest Lua first, unversioned "lua" as a last resort.
+pkg_search_module(LUA REQUIRED lua5.5 lua-5.5 lua5.4 lua-5.4 lua5.3 lua-5.3 lua)
 
 include_directories(${TALLOC_INCLUDEDIR} ${CHECK_INCLUDEDIR} ${LUA_INCLUDEDIR})
+
+enable_testing()
 
 configure_file(config.h.in config.h)
 add_subdirectory(src)
