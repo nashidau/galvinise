@@ -19,3 +19,19 @@ if(CHECK_FOUND)
 	# The golden tests chdir("../tests"), so run from src/.
 	add_test(NAME check COMMAND check WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
+
+# Lua errors in templates must report the template file and line.
+set(ERRDIR ${PROJECT_SOURCE_DIR}/tests)
+foreach(t runtime syntax function include)
+	add_test(NAME error_${t}
+		COMMAND galv -o /dev/null errors/${t}.gvz
+		WORKING_DIRECTORY ${ERRDIR})
+endforeach()
+set_tests_properties(error_runtime PROPERTIES PASS_REGULAR_EXPRESSION
+	"errors/runtime.gvz:2:1: Lua runtime error:.*errors/runtime.gvz:4: attempt to index a nil value.*>    4 \\|   return y.z")
+set_tests_properties(error_syntax PROPERTIES PASS_REGULAR_EXPRESSION
+	"errors/syntax.gvz:2:1: Lua syntax error:.*errors/syntax.gvz:2: unexpected symbol near '='")
+set_tests_properties(error_function PROPERTIES PASS_REGULAR_EXPRESSION
+	"errors/function.gvz:4:1: Lua runtime error:.*errors/function.gvz:2: attempt to index a nil value \\(local 't'\\)")
+set_tests_properties(error_include PROPERTIES PASS_REGULAR_EXPRESSION
+	"errors/runtime.gvz:4: attempt.*included from errors/include.gvz:2")

@@ -4,6 +4,8 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,12 +47,36 @@ static int galv_lua_includeraw(lua_State *L);
 static int galv_lua_outraw(lua_State *L);
 
 static int process_file(struct blam *, const char *infilename);
-static int process_internal(const char *in, int len, struct blam *out);
+static int process_internal(const char *name, const char *in, int len,
+		struct blam *out);
+
+/**
+ * The template currently being processed.  Sources form a stack so that an
+ * error in an included file can report where it was included from.
+ */
+struct galv_source {
+	struct galv_source *prev;
+	const char *name;
+	const char *start;
+	const char *end;
+	const char *at;	// Where we are in this file (for the include chain)
+	// Cache for source_line(), as blocks are evaluated in order.
+	const char *scan_pos;
+	int scan_line;
+};
+static struct galv_source *cur_source = NULL;
+
+static int source_line(struct galv_source *src, const char *pos);
+static void report_error(struct galv_source *src, const char *at, int errline,
+		const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 
 static int extract_symbol(const char *start, bool *iscall);
 static int eval_symbol(struct blam *blam, const char *sym, int len);
 static int eval_inline(struct blam *blam, const char *sym, int len);
-static int eval_lua(struct blam *blam, const char *sym, int len);
+static int eval_lua(struct blam *blam, const char *sym, int len,
+		const char *at);
+static int eval_chunk(const char *prefix, const char *code, int len,
+		const char *at, int nresults);
 static int init_symbols(void);
 static int walk_symbol(const char *sym, int len);
 static const char *slurp_comment(const char *p, const char *end);
@@ -223,7 +249,7 @@ galvinise_buf(const char *buf, size_t len) {
 	if (len == 0) {
 		len = strlen(buf);
 	}
-	process_internal(buf, len, blam);
+	process_internal("<buffer>", buf, len, blam);
 
 	lua_pushnil(L);
 	lua_setglobal(L, "blam");
@@ -276,7 +302,7 @@ process_file(struct blam *blam, const char *infilename) {
 		return -1;
 	}
 
-	process_internal(inaddr, st.st_size, blam);
+	process_internal(infilename, inaddr, st.st_size, blam);
 
 	if (useread)
 		talloc_free((void *)inaddr);
@@ -287,46 +313,72 @@ process_file(struct blam *blam, const char *infilename) {
 }
 
 
-static int process_internal(const char *in, int len, struct blam *blam) {
+static int
+process_internal(const char *name, const char *in, int len, struct blam *blam) {
+	struct galv_source src = {
+		.prev = cur_source,
+		.name = name,
+		.start = in,
+		.end = in + len,
+		.at = in,
+		.scan_pos = in,
+		.scan_line = 1,
+	};
 	const char *end;
 	const char *p;
 	const char *test;
 	int nbytes;
 	bool iscall;
 
+	cur_source = &src;
+
 	p = in;
 	end = p + len;
 
 	while (p < end) {
 		nbytes = strcspn(p, "${");
+		if (nbytes > end - p) nbytes = end - p;
 		blam->write(blam, p, nbytes);
 		p += nbytes;
 		test = p;
 		if (p == end) break;
+		src.at = p;
 		if (*p != '$' && strncmp(p, "{{", 2) && strncmp(p, "{-{", 3)) {
-			blam->write(blam, p, 2);
-			p += 2;
+			blam->write(blam, p, 1);
+			p += 1;
 			continue;
 		}
 
 		/* FIXME: Test this throughly */
 		if (strncmp(p, "{-{", 3) == 0) {
 			p = slurp_comment(test + 3, end);
-			if (p == NULL) p = end;
+			if (p == NULL) {
+				report_error(&src, test, 0,
+						"warning: unterminated comment "
+						"('{-{' with no '}-}'); "
+						"ignoring the rest of the file");
+				p = end;
+			}
 		} else if (*test == '{') {
+			const char *close;
+
 			p += 2;
-			test = p;
-			nbytes = 0;
-			do {
-				nbytes += strcspn(test, "}");
-				nbytes += 1;
-				test = p + nbytes;
-			} while (*test != '}');
-			if (eval_lua(blam, p, nbytes - 1) != 0) {
+			close = p;
+			while ((close = memchr(close, '}', end - close))) {
+				if (close + 1 < end && close[1] == '}')
+					break;
+				close ++;
+			}
+			if (close == NULL) {
+				report_error(&src, test, 0,
+						"unterminated Lua block "
+						"('{{' with no '}}')");
 				exit(1);
 			}
-			p += 1;
-			p += nbytes;
+			if (eval_lua(blam, p, close - p, test) != 0) {
+				exit(1);
+			}
+			p = close + 2;
 		} else {
 			// Handle '$'
 			p ++;
@@ -341,14 +393,106 @@ static int process_internal(const char *in, int len, struct blam *blam) {
 				// Not a symbol
 				blam->write(blam, "$", 1);
 			} else if (iscall) {
-				eval_inline(blam, p, nbytes);
+				if (eval_inline(blam, p, nbytes) != 0) {
+					exit(1);
+				}
 			} else {
 				eval_symbol(blam, p, nbytes);
 			}
 			p += nbytes;
 		}
 	}
+
+	cur_source = src.prev;
 	return 0;
+}
+
+/**
+ * Get the (1-based) line number of pos in src.
+ */
+static int
+source_line(struct galv_source *src, const char *pos) {
+	const char *p;
+
+	if (pos < src->scan_pos) {
+		src->scan_pos = src->start;
+		src->scan_line = 1;
+	}
+	p = src->scan_pos;
+	while ((p = memchr(p, '\n', pos - p))) {
+		src->scan_line ++;
+		p ++;
+	}
+	src->scan_pos = pos;
+	return src->scan_line;
+}
+
+/**
+ * Print lines first..last of src, marking lines mark1 and mark2.
+ */
+static void
+print_lines(struct galv_source *src, int first, int last, int mark1,
+		int mark2) {
+	const char *p, *eol;
+	int line = 1;
+
+	for (p = src->start ; p < src->end && line <= last ; line ++) {
+		eol = memchr(p, '\n', src->end - p);
+		if (eol == NULL) eol = src->end;
+		if (line >= first) {
+			fprintf(stderr, "%s %4d | %.*s\n",
+					line == mark1 || line == mark2 ?
+					">" : " ",
+					line, (int)(eol - p), p);
+		}
+		p = eol + 1;
+	}
+}
+
+/**
+ * Report an error at a location in a template, then print the template lines
+ * around it, and which files included it.
+ *
+ * If errline is non-zero, it is the line to mark, else the line of 'at'.
+ */
+static void
+report_error(struct galv_source *src, const char *at, int errline,
+		const char *fmt, ...) {
+	const char *line_start;
+	int line, col, first, last;
+	struct galv_source *inc;
+	va_list ap;
+
+	line = source_line(src, at);
+	for (line_start = at ; line_start > src->start && line_start[-1] != '\n' ;
+			line_start --)
+		;
+	col = at - line_start + 1;
+	if (errline <= 0) errline = line;
+
+	fprintf(stderr, "%s:%d:%d: ", src->name, line, col);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fprintf(stderr, "\n");
+
+	// Show the template around the error, and the block it came from
+	// if that is somewhere else (e.g. a function defined earlier).
+	first = errline - 2;
+	last = errline + 2;
+	if (line < first - 1 || line > last + 1) {
+		print_lines(src, line, line, line, errline);
+		fprintf(stderr, "       ...\n");
+	} else {
+		first = MIN(first, line);
+		last = MAX(last, line);
+	}
+	print_lines(src, MAX(first, 1), last, line, errline);
+
+	for (inc = src->prev ; inc ; inc = inc->prev) {
+		fprintf(stderr, "  included from %s:%d\n", inc->name,
+				source_line(inc, inc->at));
+	}
 }
 
 /**
@@ -364,11 +508,10 @@ slurp_comment(const char *p, const char *end) {
 	while (true) {
 		p = memchr(p, '}', end - p);
 		if (p == NULL) {
-			// Terminator not fou
-			printf("End of comment not found\n");
+			// Terminator not found
 			return NULL;
 		}
-		if (p[1] == '-' && p[2] == '}') {
+		if (end - p >= 3 && p[1] == '-' && p[2] == '}') {
 			return p + 3;
 		}
 		p ++;
@@ -459,23 +602,9 @@ eval_symbol(struct blam *blam, const char *sym, int len) {
  */
 static int
 eval_inline(struct blam *blam, const char *sym, int len) {
-	char buf[len + 10]; // "return %s;"
-	strcpy(buf, "return ");
-	strncpy(buf + 7, sym, len);
-	buf[7 + len] = 0;
-
-	// FIXME: write a wrapper around loadbuffer/setfenv
-	luaL_loadbuffer(L, buf, len + 7, buf);
-// FIXME: Restrict environemtn for 5.4
-#if LUA_51
-	lua_rawgeti(L, LUA_REGISTRYINDEX, gref);
-	if (lua_setfenv(L, -2) != 1) {
-		// FIXME: Shoudl barf.
-		galv_stack_dump(L, "eval_inline failed\n");
-		printf("eval_inline: Setenv failed\n");
-	}
-#endif
-	lua_pcall(L, 0, 1, 0); // FIXME: Use LUA_MULTRET
+	// FIXME: Restrict environment for 5.2+
+	if (eval_chunk("return ", sym, len, sym - 1, 1) != 0)
+		return -1;
 	write_object(blam, L, -1);
 	lua_pop(L, 1);
 
@@ -555,51 +684,142 @@ walk_symbol(const char *sym, int len) {
 	return 0;
 }
 
-__attribute__((noreturn)) static void
-handle_lua_error(lua_State *L, int errcode) {
-	switch (errcode) {
-	case LUA_ERRRUN:
-		fprintf(stderr, "Lua runtime error: %s\n", lua_tostring(L, -1));
-		break;
-	case LUA_ERRMEM:
-		fprintf(stderr, "Lua memory error: %s\n", lua_tostring(L, -1));
-		break;
-	case LUA_ERRERR:
-		fprintf(stderr, "Lua error handling error: %s\n", lua_tostring(L, -1));
-		break;
-	case LUA_ERRSYNTAX:
-		fprintf(stderr, "Lua syntax error: %s\n", lua_tostring(L, -1));
-		break;
+/**
+ * Feeds a template block to lua_load().  The block is preceded by enough
+ * newlines that Lua's line numbers match the template's, so errors and
+ * tracebacks point at the real line.
+ */
+struct chunk_reader {
+	int newlines;
+	const char *prefix;
+	const char *code;
+	size_t len;
+};
+
+static const char *
+chunk_read(lua_State *L, void *data, size_t *size) {
+	static const char newlines[] =
+		"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+		"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+	struct chunk_reader *cr = data;
+	const char *out;
+
+	(void)L;
+	if (cr->newlines > 0) {
+		*size = MIN((size_t)cr->newlines, sizeof(newlines) - 1);
+		cr->newlines -= *size;
+		return newlines;
 	}
-	exit(1);
+	if (cr->prefix) {
+		out = cr->prefix;
+		*size = strlen(out);
+		cr->prefix = NULL;
+		return out;
+	}
+	out = cr->code;
+	*size = cr->len;
+	cr->code = NULL;
+	cr->len = 0;
+	return out;
 }
 
-// FIXME: Should get the line number or something.
-static int
-eval_lua(struct blam *blam, const char *block, int len) {
-	int rv;
+/* Line in the current template where the last Lua error happened, or 0. */
+static int lua_error_line;
 
-	rv = luaL_loadbuffer(L, block, len, "eval_lua");
+/**
+ * Message handler for lua_pcall: find the template line the error came from
+ * and add a traceback.
+ */
+static int
+lua_error_handler(lua_State *L) {
+	const char *msg = lua_tostring(L, 1);
+	lua_Debug ar;
+	int level;
+
+	if (msg == NULL) {
+		if (luaL_callmeta(L, 1, "__tostring") &&
+				lua_type(L, -1) == LUA_TSTRING)
+			msg = lua_tostring(L, -1);
+		else
+			msg = lua_pushfstring(L, "(error object is a %s value)",
+					luaL_typename(L, 1));
+	}
+
+	// The innermost frame running template code is the line to show.
+	// (Functions defined in earlier blocks count as template code too.)
+	lua_error_line = 0;
+	for (level = 0 ; lua_getstack(L, level, &ar) ; level ++) {
+		lua_getinfo(L, "Sl", &ar);
+		if (ar.currentline > 0 && cur_source &&
+				ar.source[0] == '@' &&
+				strcmp(ar.source + 1, cur_source->name) == 0) {
+			lua_error_line = ar.currentline;
+			break;
+		}
+	}
+
+	luaL_traceback(L, L, msg, 1);
+	return 1;
+}
+
+/**
+ * Load and run a piece of template Lua: prefix (may be NULL) followed by
+ * len bytes of code, which starts at 'at' in the current template.  On
+ * success leaves nresults values on the stack.  On failure reports the error
+ * and returns -1.
+ */
+static int
+eval_chunk(const char *prefix, const char *code, int len, const char *at,
+		int nresults) {
+	struct chunk_reader cr = {
+		.prefix = prefix,
+		.code = code,
+		.len = len,
+	};
+	char chunkname[PATH_MAX + 2];
+	int base, rv;
+
+	cr.newlines = source_line(cur_source, at) - 1;
+	snprintf(chunkname, sizeof(chunkname), "@%s", cur_source->name);
+
+	rv = lua_load(L, chunk_read, &cr, chunkname, "t");
 	if (rv != LUA_OK) {
-		fprintf(stderr, "Failed to parse block: %.*s", 100, block);
+		const char *msg = lua_tostring(L, -1);
+		int line = 0;
+		size_t n = strlen(cur_source->name);
+
+		// Message is "<name>:<line>: <error>"
+		if (msg && strncmp(msg, cur_source->name, n) == 0 &&
+				msg[n] == ':')
+			line = atoi(msg + n + 1);
+		report_error(cur_source, at, line, "Lua syntax error:\n%s", msg);
 		lua_pop(L, 1);
 		return -1;
 	}
-	// FIXME: Restrict environemtn
-#ifdef LUA_51
-	lua_rawgeti(L, LUA_REGISTRYINDEX, gref);
-	if (lua_setfenv(L, -2) != 1) {
-		// FIXME: Shoudl barf.
-		galv_stack_dump(L, "eval_inline failed\n");
-		printf("eval lua: Setenv failed\n");
-		printf("[[%.*s]]\n", len, block);
-		exit(1);
+
+	base = lua_gettop(L);
+	lua_pushcfunction(L, lua_error_handler);
+	lua_insert(L, base);
+	rv = lua_pcall(L, 0, nresults, base);
+	lua_remove(L, base);
+	if (rv != LUA_OK) {
+		report_error(cur_source, at, lua_error_line, "Lua %s:\n%s",
+				rv == LUA_ERRMEM ? "out of memory" :
+				rv == LUA_ERRERR ? "error in error handler" :
+				"runtime error",
+				lua_tostring(L, -1));
+		lua_pop(L, 1);
+		return -1;
 	}
-#endif
-	rv = lua_pcall(L, 0, 1, 0); // FIXME: Should use LUA_MULTRET
-	if (rv != 0){
-		handle_lua_error(L, rv);
-	}
+	return 0;
+}
+
+static int
+eval_lua(struct blam *blam, const char *block, int len, const char *at) {
+	// FIXME: Restrict environment
+	// FIXME: Should use LUA_MULTRET
+	if (eval_chunk(NULL, block, len, at, 1) != 0)
+		return -1;
 
 	if (lua_isstring(L, -1)) {
 		blam->write_string(blam, lua_tostring(L, -1));

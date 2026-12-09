@@ -84,6 +84,28 @@ START_TEST(test_galv_builtins) {
 
 } END_TEST
 
+/* Errors in template Lua exit(1) with a message; they must not crash. */
+START_TEST(test_galv_runtime_error) {
+	galvinise_buf("a\n{{ error('boom') }}", 0);
+} END_TEST
+
+START_TEST(test_galv_syntax_error) {
+	galvinise_buf("a\n{{ local = }}", 0);
+} END_TEST
+
+START_TEST(test_galv_inline_error) {
+	galvinise_buf("a $nosuch(1) b", 0);
+} END_TEST
+
+START_TEST(test_galv_unterminated_block) {
+	galvinise_buf("a\n{{ return 1 }", 0);
+} END_TEST
+
+START_TEST(test_galv_unterminated_comment) {
+	char *out = galvinise_buf("a{-{ b }", 0);
+	ck_assert_str_eq("a", out);
+} END_TEST
+
 
 START_TEST(test_galv_golden) {
 	struct galv_file *job;
@@ -139,6 +161,19 @@ Suite *galv_suite(void *ctx) {
 		tcase_add_test(tc, test_galv_dollar_dollar);
 		tcase_add_test(tc, test_galv_function);
 		tcase_add_test(tc, test_galv_builtins);
+	}
+	{
+		TCase *tc;
+
+		tc = tcase_create("Errors");
+		suite_add_tcase(s, tc);
+		tcase_add_checked_fixture(tc, setup_galv, release_galv);
+
+		tcase_add_exit_test(tc, test_galv_runtime_error, 1);
+		tcase_add_exit_test(tc, test_galv_syntax_error, 1);
+		tcase_add_exit_test(tc, test_galv_inline_error, 1);
+		tcase_add_exit_test(tc, test_galv_unterminated_block, 1);
+		tcase_add_test(tc, test_galv_unterminated_comment);
 	}
 	{
 		TCase *tc;
