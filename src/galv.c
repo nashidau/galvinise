@@ -67,6 +67,7 @@ struct galv_source {
 static struct galv_source *cur_source = NULL;
 
 static int source_line(struct galv_source *src, const char *pos);
+static void report_context(struct galv_source *src, int line, int errline);
 static void report_error(struct galv_source *src, const char *at, int errline,
 		const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 
@@ -78,7 +79,7 @@ static int eval_lua(struct blam *blam, const char *sym, int len,
 static int eval_chunk(const char *prefix, const char *code, int len,
 		const char *at, int nresults);
 static int init_symbols(void);
-static int walk_symbol(const char *sym, int len);
+static int walk_symbol(const char *sym, int len, const char *at);
 static const char *slurp_comment(const char *p, const char *end);
 static int write_object(struct blam *blam, lua_State *L, int index);
 
@@ -397,7 +398,9 @@ process_internal(const char *name, const char *in, int len, struct blam *blam) {
 					exit(1);
 				}
 			} else {
-				eval_symbol(blam, p, nbytes);
+				if (eval_symbol(blam, p, nbytes) != 0) {
+					exit(1);
+				}
 			}
 			p += nbytes;
 		}
@@ -459,8 +462,7 @@ static void
 report_error(struct galv_source *src, const char *at, int errline,
 		const char *fmt, ...) {
 	const char *line_start;
-	int line, col, first, last;
-	struct galv_source *inc;
+	int line, col;
 	va_list ap;
 
 	line = source_line(src, at);
@@ -475,6 +477,18 @@ report_error(struct galv_source *src, const char *at, int errline,
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
 	fprintf(stderr, "\n");
+
+	report_context(src, line, errline);
+}
+
+/**
+ * Print the template lines around 'errline' (and 'line', where the failing
+ * block starts), then the include chain.
+ */
+static void
+report_context(struct galv_source *src, int line, int errline) {
+	struct galv_source *inc;
+	int first, last;
 
 	// Show the template around the error, and the block it came from
 	// if that is somewhere else (e.g. a function defined earlier).
@@ -574,24 +588,11 @@ extract_symbol(const char *start, bool *iscall) {
  */
 static int
 eval_symbol(struct blam *blam, const char *sym, int len) {
-	char buf[len + 1];
-
-	memcpy(buf, sym, len);
-	buf[len] = 0;
-
-	if (walk_symbol(sym, len) != 0) {
-		printf("eval_symbol: Error traversing %.*s\n", len, sym);
+	// sym - 1 is the '$'
+	if (walk_symbol(sym, len, sym - 1) != 0)
 		return -1;
-	}
-
-	if (lua_isnil(L, -1)) {
-		printf("eval_symbol: Could not find '%.*s'\n", len, sym);
-		lua_pop(L, 1);
-		return -1;
-	}
 
 	write_object(blam, L, -1);
-
 	lua_pop(L, 1);
 
 	return 0;
@@ -657,31 +658,75 @@ write_object(struct blam *blam, lua_State *L, int index) {
 }
 
 /**
- * Given a lua string of the form x.y.z, gets x, then y, then z.  Returns z on
- * top of the lua stack.  returns 0 on success.
+ * lua_CFunction: given the environment table and a string "x.y.z", gets x,
+ * then y, then z.  Returns the value and, if it is nil, the length of the
+ * prefix that was nil (so "x" if x itself is undefined).  Run under
+ * lua_pcall, as indexing a non-table raises an error.
  */
 static int
-walk_symbol(const char *sym, int len) {
-	const char *p;
-	const char *end = sym + len;
-	int ind;
+lookup_symbol(lua_State *L) {
+	size_t len;
+	const char *sym = lua_tolstring(L, 2, &len);
+	const char *p, *seg = sym, *end = sym + len;
 
-	lua_rawgeti(L, LUA_REGISTRYINDEX, gref);
-	ind = lua_gettop(L);
-
+	lua_pushvalue(L, 1);
 	do {
-		p = memchr(sym, '.', end - sym);
+		p = memchr(seg, '.', end - seg);
 		if (p == NULL) p = end;
-		lua_pushlstring(L, sym, p - sym);
-		lua_gettable(L, ind);
-		ind = lua_gettop(L);
-		sym = p + 1;
+		lua_pushlstring(L, seg, p - seg);
+		lua_gettable(L, -2);
+		lua_remove(L, -2);
+		if (lua_isnil(L, -1)) {
+			lua_pushinteger(L, p - sym);
+			return 2;
+		}
+		seg = p + 1;
 	} while (p < end);
 
-	// Remove the environtable we just grabbed.
-	lua_remove(L, -2);
+	return 1;
+}
 
-	return 0;
+/**
+ * Look up a $x.y.z symbol.  On success, leaves the value on top of the
+ * stack and returns 0.  If it is undefined (or not indexable) reports the
+ * error at 'at' and returns -1.
+ */
+static int
+walk_symbol(const char *sym, int len, const char *at) {
+	int base = lua_gettop(L);
+	int rv;
+
+	lua_pushcfunction(L, lookup_symbol);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, gref);
+	lua_pushlstring(L, sym, len);
+	rv = lua_pcall(L, 2, 2, 0);
+	if (rv == LUA_OK && !lua_isnil(L, -2)) {
+		lua_pop(L, 1);
+		return 0;
+	}
+
+	if (rv == LUA_OK) {
+		int undef = lua_tointeger(L, -1);
+
+		if (undef == len)
+			fprintf(stderr, "\"%.*s\" not defined on %s:%d\n",
+					len, sym, cur_source->name,
+					source_line(cur_source, at));
+		else
+			fprintf(stderr, "\"%.*s\" not defined (looking up "
+					"\"%.*s\") on %s:%d\n",
+					undef, sym, len, sym, cur_source->name,
+					source_line(cur_source, at));
+	} else {
+		fprintf(stderr, "Cannot look up \"%.*s\" on %s:%d: %s\n",
+				len, sym, cur_source->name,
+				source_line(cur_source, at),
+				lua_tostring(L, -1));
+	}
+	report_context(cur_source, source_line(cur_source, at),
+			source_line(cur_source, at));
+	lua_settop(L, base);
+	return -1;
 }
 
 /**

@@ -101,6 +101,19 @@ START_TEST(test_galv_unterminated_block) {
 	galvinise_buf("a\n{{ return 1 }", 0);
 } END_TEST
 
+START_TEST(test_galv_undefined_symbol) {
+	galvinise_buf("a $INVALID b", 0);
+} END_TEST
+
+START_TEST(test_galv_undefined_nested_symbol) {
+	// Used to abort with a Lua PANIC (unprotected index of nil).
+	galvinise_buf("a $nope.field b", 0);
+} END_TEST
+
+START_TEST(test_galv_index_number_symbol) {
+	galvinise_buf("{{ n = 5 }}$n.x", 0);
+} END_TEST
+
 START_TEST(test_galv_unterminated_comment) {
 	char *out = galvinise_buf("a{-{ b }", 0);
 	ck_assert_str_eq("a", out);
@@ -173,6 +186,9 @@ Suite *galv_suite(void *ctx) {
 		tcase_add_exit_test(tc, test_galv_syntax_error, 1);
 		tcase_add_exit_test(tc, test_galv_inline_error, 1);
 		tcase_add_exit_test(tc, test_galv_unterminated_block, 1);
+		tcase_add_exit_test(tc, test_galv_undefined_symbol, 1);
+		tcase_add_exit_test(tc, test_galv_undefined_nested_symbol, 1);
+		tcase_add_exit_test(tc, test_galv_index_number_symbol, 1);
 		tcase_add_test(tc, test_galv_unterminated_comment);
 	}
 	{
