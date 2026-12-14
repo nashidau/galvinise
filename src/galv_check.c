@@ -80,6 +80,35 @@ START_TEST(test_galv_function) {
 	ck_assert_str_eq("hello world", out);
 } END_TEST
 
+/* "}}" inside Lua strings, tables and comments does not end a block. */
+START_TEST(test_galv_block_nested_braces) {
+	char *out = galvinise_buf("{{ t = {a = {b = 1}} }}$t.a.b", 0);
+	ck_assert_str_eq("1", out);
+} END_TEST
+
+START_TEST(test_galv_block_tight_close) {
+	char *out = galvinise_buf("{{ return #{1,2}}}|", 0);
+	ck_assert_str_eq("2|", out);
+} END_TEST
+
+START_TEST(test_galv_block_strings) {
+	char *out = galvinise_buf(
+			"{{ return \"a}}\" .. 'b}}\\'' .. [==[c]]}}]==] }}|", 0);
+	ck_assert_str_eq("a}}b}}'c]]}}|", out);
+} END_TEST
+
+START_TEST(test_galv_block_comments) {
+	char *out = galvinise_buf(
+			"{{ --[[ }} ]] x = 7 -- set x }}$x|", 0);
+	ck_assert_str_eq("7|", out);
+} END_TEST
+
+START_TEST(test_galv_symbol_punctuation) {
+	char *out = galvinise_buf(
+			"{{ t = {7} n = 3 }}[$n] $n: $n. $t[1]", 0);
+	ck_assert_str_eq("[3] 3: 3. 7", out);
+} END_TEST
+
 START_TEST(test_galv_builtins) {
 
 } END_TEST
@@ -112,6 +141,14 @@ START_TEST(test_galv_undefined_nested_symbol) {
 
 START_TEST(test_galv_index_number_symbol) {
 	galvinise_buf("{{ n = 5 }}$n.x", 0);
+} END_TEST
+
+START_TEST(test_galv_unterminated_string) {
+	galvinise_buf("{{ return \"x }}", 0);
+} END_TEST
+
+START_TEST(test_galv_unbalanced_brace) {
+	galvinise_buf("{{ t = { }} more", 0);
 } END_TEST
 
 START_TEST(test_galv_unterminated_comment) {
@@ -174,6 +211,11 @@ Suite *galv_suite(void *ctx) {
 		tcase_add_test(tc, test_galv_dollar_dollar);
 		tcase_add_test(tc, test_galv_function);
 		tcase_add_test(tc, test_galv_builtins);
+		tcase_add_test(tc, test_galv_block_nested_braces);
+		tcase_add_test(tc, test_galv_block_tight_close);
+		tcase_add_test(tc, test_galv_block_strings);
+		tcase_add_test(tc, test_galv_block_comments);
+		tcase_add_test(tc, test_galv_symbol_punctuation);
 	}
 	{
 		TCase *tc;
@@ -189,6 +231,8 @@ Suite *galv_suite(void *ctx) {
 		tcase_add_exit_test(tc, test_galv_undefined_symbol, 1);
 		tcase_add_exit_test(tc, test_galv_undefined_nested_symbol, 1);
 		tcase_add_exit_test(tc, test_galv_index_number_symbol, 1);
+		tcase_add_exit_test(tc, test_galv_unterminated_string, 1);
+		tcase_add_exit_test(tc, test_galv_unbalanced_brace, 1);
 		tcase_add_test(tc, test_galv_unterminated_comment);
 	}
 	{

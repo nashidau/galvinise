@@ -22,7 +22,7 @@ endif()
 
 # Lua errors in templates must report the template file and line.
 set(ERRDIR ${PROJECT_SOURCE_DIR}/tests)
-foreach(t runtime syntax function include undefined)
+foreach(t runtime syntax function include undefined brace)
 	add_test(NAME error_${t}
 		COMMAND galv -o /dev/null errors/${t}.gvz
 		WORKING_DIRECTORY ${ERRDIR})
@@ -37,3 +37,5 @@ set_tests_properties(error_include PROPERTIES PASS_REGULAR_EXPRESSION
 	"errors/runtime.gvz:4: attempt.*included from errors/include.gvz:2")
 set_tests_properties(error_undefined PROPERTIES PASS_REGULAR_EXPRESSION
 	"\"INVALID\" not defined on errors/undefined.gvz:3\n")
+set_tests_properties(error_brace PROPERTIES PASS_REGULAR_EXPRESSION
+	"errors/brace.gvz:2:8: unterminated '{' in Lua block")

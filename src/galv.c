@@ -81,6 +81,8 @@ static int eval_chunk(const char *prefix, const char *code, int len,
 static int init_symbols(void);
 static int walk_symbol(const char *sym, int len, const char *at);
 static const char *slurp_comment(const char *p, const char *end);
+static const char *find_block_end(const char *p, const char *end,
+		const char **bad, const char **what);
 static int write_object(struct blam *blam, lua_State *L, int index);
 
 void galv_stack_dump(lua_State *lua,const char *msg,...);
@@ -363,17 +365,14 @@ process_internal(const char *name, const char *in, int len, struct blam *blam) {
 		} else if (*test == '{') {
 			const char *close;
 
+			const char *bad;
+			const char *what;
+
 			p += 2;
-			close = p;
-			while ((close = memchr(close, '}', end - close))) {
-				if (close + 1 < end && close[1] == '}')
-					break;
-				close ++;
-			}
+			close = find_block_end(p, end, &bad, &what);
 			if (close == NULL) {
-				report_error(&src, test, 0,
-						"unterminated Lua block "
-						"('{{' with no '}}')");
+				report_error(&src, bad, 0, "unterminated %s",
+						what);
 				exit(1);
 			}
 			if (eval_lua(blam, p, close - p, test) != 0) {
@@ -510,6 +509,139 @@ report_context(struct galv_source *src, int line, int errline) {
 }
 
 /**
+ * If p starts a Lua long bracket ("[[", "[==[", ...) return its level (number
+ * of '='), else -1.
+ */
+static int
+long_bracket_level(const char *p, const char *end) {
+	const char *q = p + 1;
+
+	if (p >= end || *p != '[') return -1;
+	while (q < end && *q == '=') q ++;
+	if (q < end && *q == '[') return q - p - 1;
+	return -1;
+}
+
+/**
+ * Find the end of a long bracket of the given level, opened at p.  Returns
+ * the first byte after the closing bracket, or NULL.
+ */
+static const char *
+long_bracket_end(const char *p, const char *end, int level) {
+	const char *q;
+
+	p += level + 2;
+	while ((p = memchr(p, ']', end - p))) {
+		for (q = p + 1 ; q < end && *q == '=' ; q ++)
+			;
+		if (q < end && *q == ']' && q - p - 1 == level)
+			return q + 1;
+		p ++;
+	}
+	return NULL;
+}
+
+/**
+ * Find the "}}" closing a {{ Lua block whose code starts at p.
+ *
+ * Skips Lua strings, long strings and comments, and balanced { }, so code
+ * like {{ t = {a = {b = "}}"}} }} works.  A "}}" in a -- line comment still
+ * ends the block, so {{ x = 1 -- note }} works.
+ *
+ * Returns a pointer to the closing "}}", or NULL with *bad pointing at what
+ * was not terminated and *what describing it.
+ */
+static const char *
+find_block_end(const char *p, const char *end, const char **bad,
+		const char **what) {
+	const char *start = p - 2;
+	const char *open_brace = NULL;	// Outermost unclosed '{'
+	const char *open_string = NULL;	// Last string cut off by a newline
+	const char *ate_close = NULL;	// A '{' whose '}' was the first of "}}"
+	const char *q;
+	int depth = 0;
+	int level;
+
+	while (p < end) {
+		switch (*p) {
+		case '"':
+		case '\'':
+			// A short string ends at its quote, or (as a Lua syntax
+			// error) at a newline.
+			for (q = p + 1 ; q < end && *q != *p && *q != '\n' ; q ++) {
+				if (*q == '\\') q ++;
+			}
+			if (q >= end) {
+				*bad = p;
+				*what = "string in Lua block";
+				return NULL;
+			}
+			if (*q == '\n') open_string = p;
+			p = q + 1;
+			continue;
+		case '[':
+			level = long_bracket_level(p, end);
+			if (level < 0) break;
+			q = long_bracket_end(p, end, level);
+			if (q == NULL) {
+				*bad = p;
+				*what = "long string ('[[') in Lua block";
+				return NULL;
+			}
+			p = q;
+			continue;
+		case '-':
+			if (p + 1 >= end || p[1] != '-') break;
+			p += 2;
+			level = long_bracket_level(p, end);
+			if (level >= 0) {
+				q = long_bracket_end(p, end, level);
+				if (q == NULL) {
+					*bad = p - 2;
+					*what = "long comment ('--[[') in Lua block";
+					return NULL;
+				}
+				p = q;
+				continue;
+			}
+			// Line comment.
+			for ( ; p < end && *p != '\n' ; p ++) {
+				if (depth == 0 && *p == '}' && p + 1 < end &&
+						p[1] == '}')
+					return p;
+			}
+			continue;
+		case '{':
+			if (depth ++ == 0) open_brace = p;
+			break;
+		case '}':
+			if (depth == 0 && p + 1 < end && p[1] == '}')
+				return p;
+			if (depth == 1 && p + 1 < end && p[1] == '}' &&
+					ate_close == NULL)
+				ate_close = open_brace;
+			if (depth > 0) depth --;
+			break;
+		}
+		p ++;
+	}
+
+	// No end found: blame the most likely culprit.
+	if (open_string) {
+		*bad = open_string;
+		*what = "string in Lua block";
+	} else if (depth > 0 || ate_close) {
+		*bad = depth > 0 ? open_brace : ate_close;
+		*what = "'{' in Lua block (no matching '}', so '}}' was "
+			"not seen as the end of the block)";
+	} else {
+		*bad = start;
+		*what = "Lua block ('{{' with no '}}')";
+	}
+	return NULL;
+}
+
+/**
  *  Read in the length of a comment.
  *
  *  @p The opening byte of the comment.
@@ -546,6 +678,7 @@ static int
 extract_symbol(const char *start, bool *iscall) {
 	const char *p;
 	int depth = 0;
+	int brackets = 0;
 
 	if (iscall) *iscall = false;
 
@@ -556,17 +689,21 @@ extract_symbol(const char *start, bool *iscall) {
 		return 0;
 	}
 
-	while (isalnum(*p) || *p == ']' || *p == '[' ||
+	while (isalnum(*p) || *p == '[' || (*p == ']' && brackets > 0) ||
 			*p == '.' || *p == ':' || *p == '_') {
-		if (*p == '[' && iscall) *iscall = true;
+		if (*p == '[') {
+			brackets ++;
+			if (iscall) *iscall = true;
+		}
+		if (*p == ']') brackets --;
 		p ++;
 	}
 
 	// Not a call, lets return
 	if (*p != '(') {
 		p --;
-		// Back out any trailing special characters
-		while (*p == '.') p --;
+		// Back out any trailing punctuation ("$total: 5", "$x.")
+		while (p > start && (*p == '.' || *p == ':')) p --;
 		p ++;
 		return p - start;
 	}
