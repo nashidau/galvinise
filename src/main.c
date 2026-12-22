@@ -28,6 +28,24 @@ static char *get_name(void *ctx, const char *name);
 
 int process_file(struct blam *, struct galv_file *);
 
+/* Add an input file after cur, using (and clearing) *outfile if set. */
+static struct galv_file *
+add_file(struct galv_file *cur, const char *name, const char **outfile) {
+	struct galv_file *file = talloc(cur, struct galv_file);
+
+	if (cur)
+		cur->next = file;
+	file->next = NULL;
+	file->name = name;
+	if (*outfile) {
+		file->outfile = *outfile;
+		*outfile = NULL;
+	} else {
+		file->outfile = get_name(file, name);
+	}
+	return file;
+}
+
 int
 usage(const char *command) {
 	printf("Galvinise: A tin-plating, err, templating system\n");
@@ -58,7 +76,9 @@ main(int argc, char **argv) {
 		{ "help", no_argument, 0, 'h' },
 		{ NULL, 0, 0, 0 },
 	};
-	const char *optstr = "D:d:l:M::o:hv";
+	// Leading '-': input files are returned in order (as 1), so each -o
+	// applies to the file after it.
+	const char *optstr = "-D:d:l:M::o:hv";
 	int opt;
 	lua_State *L;
 	const char *outfile = NULL;
@@ -69,6 +89,11 @@ main(int argc, char **argv) {
 	/* Get options */
 	while ((opt = getopt_long(argc, argv, optstr, long_options, NULL)) != -1) {
 		switch (opt) {
+		case 1:
+			cur = add_file(cur, optarg, &outfile);
+			if (!first)
+				first = cur;
+			break;
 		case 'd':
 		case 'D':
 			galvinise_set_value_str(L, optarg);
@@ -93,22 +118,17 @@ main(int argc, char **argv) {
 		}
 	}
 
+	// Anything after "--" is an input file
 	for ( ; argv[optind] ; optind ++) {
-		if (cur == NULL) { // First file
-			cur = talloc(NULL, struct galv_file);
+		cur = add_file(cur, argv[optind], &outfile);
+		if (!first)
 			first = cur;
-		} else {
-			cur->next = talloc(cur, struct galv_file);
-			cur = cur->next;
-		}
-		cur->next = NULL;
-		cur->name = argv[optind];
-		if (outfile) {
-			cur->outfile = strdup(outfile);
-			outfile = NULL;
-		} else {
-			cur->outfile = get_name(cur, cur->name);
-		}
+	}
+
+	if (outfile) {
+		fprintf(stderr, "Galvinise: -o %s has no input file after it\n",
+				outfile);
+		exit(1);
 	}
 
 	if (cur == NULL) {

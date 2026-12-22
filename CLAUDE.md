@@ -55,4 +55,3 @@ CMake builds the `check` test binary only if pkg-config finds `check`. `ctest` r
 - A Lua error in `{{ }}` or `$f()`, an undefined `$symbol`, or an unclosed `{{` is reported via `report_error` and then calls `exit(1)` from inside the library.
 - An unclosed `$f(` still scans past the end of the buffer (`extract_symbol`).
 - `-l` and `-v` are parsed but not implemented.
-- All options are parsed before any input file, so only the last `-o` counts, and it applies to the first input.

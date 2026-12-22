@@ -56,3 +56,12 @@ add_test(NAME deps_MD
 	WORKING_DIRECTORY ${ERRDIR})
 set_tests_properties(deps_MD PROPERTIES PASS_REGULAR_EXPRESSION
 	"deps-out: test005.gvz test004.gvz\n$")
+
+# Each -o applies to the input file after it.
+add_test(NAME output_each_file
+	COMMAND sh -c "rm -f '${DEPOUT}' '${DEPOUT}2' && '$<TARGET_FILE:galv>' -o '${DEPOUT}' test001.gvz -o '${DEPOUT}2' test003.gvz && diff '${DEPOUT}' test001.expect && diff '${DEPOUT}2' test003.expect"
+	WORKING_DIRECTORY ${ERRDIR})
+add_test(NAME output_trailing
+	COMMAND galv test001.gvz -o /dev/null
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(output_trailing PROPERTIES WILL_FAIL TRUE)
