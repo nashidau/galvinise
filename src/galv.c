@@ -96,6 +96,7 @@ static const luaL_Reg methods[] = {
 };
 
 lua_State *L = NULL;
+FILE *galvinise_deps = NULL;
 
 lua_State *
 galvinise_init(int *argc, char **argv) {
@@ -177,7 +178,10 @@ galvinise(struct galv_file *inputfile) {
 	lua_setmetatable(L,  -2);
 	gref = luaL_ref(L, LUA_REGISTRYINDEX);
 
-	blam = blam_init(inputfile, inputfile->outfile);
+	if (inputfile->outfile)
+		blam = blam_init(inputfile, inputfile->outfile);
+	else
+		blam = blam_null_init(inputfile);
 	// FIXME: Should be in the registry
 	lua_pushlightuserdata(L, blam);
 	lua_setglobal(L, "blam");
@@ -279,6 +283,8 @@ process_file(struct blam *blam, const char *infilename) {
 				strerror(errno));
 		return -1;
 	}
+	if (galvinise_deps)
+		fprintf(galvinise_deps, " %s", infilename);
 
 	fstat(fd, &st);
 	
@@ -1064,6 +1070,8 @@ galv_lua_includeraw(lua_State *L) {
 					strerror(errno));
 			return -1;
 		}
+		if (galvinise_deps)
+			fprintf(galvinise_deps, " %s", name);
 
 		fstat(fd, &st);
 		buf = malloc(st.st_size + 1);

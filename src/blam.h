@@ -12,6 +12,8 @@ struct blam {
 
 #define blam_init(ctx, file)	blam_direct_init(ctx, file)
 struct blam *blam_direct_init(void *ctx, const char *file);
+// Discard all output
+struct blam *blam_null_init(void *ctx);
 struct blam *blam_writev_init(void *ctx, int nvec, const char *file);
 // Write to a file (allocated by talloc)
 struct blam *blam_buf_init(void *ctx);

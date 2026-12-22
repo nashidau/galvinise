@@ -4,14 +4,18 @@
 #include <lua.h>
 
 #include <stdbool.h>
+#include <stdio.h>
 
 struct onion_response_t;
 
 struct galv_file {
 	struct galv_file *next;
 	const char *name;
-	const char *outfile;
+	const char *outfile;	// NULL: discard the output
 };
+
+// If set, the name of each file read is written here (for make dependencies)
+extern FILE *galvinise_deps;
 
 lua_State *galvinise_init(int *argc, char **argv);
 lua_State *galvinise_environment_get(void);

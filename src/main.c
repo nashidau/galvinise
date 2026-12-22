@@ -38,6 +38,8 @@ usage(const char *command) {
 	printf(" Otherwise output is written to the same name .out\n");
 	printf("\n");
 	printf(" -d VAR=value Define a value\n");
+	printf(" -M Print make dependencies to stdout; write no output files\n");
+	printf(" -MD Also write make dependencies to <outfile>.d\n");
 	printf(" -l <Lua> Lua code to be executed\n");
 	printf(" -o <outfile> Where to write the output\n");
 	printf(" -h Help\n");
@@ -56,10 +58,11 @@ main(int argc, char **argv) {
 		{ "help", no_argument, 0, 'h' },
 		{ NULL, 0, 0, 0 },
 	};
-	const char *optstr = "D:d:l:o:hv";
+	const char *optstr = "D:d:l:M::o:hv";
 	int opt;
 	lua_State *L;
 	const char *outfile = NULL;
+	char depmode = 0;	// 'M' for -M, 'D' for -MD
 	
 	L = galvinise_init(&argc, argv);
 
@@ -72,6 +75,11 @@ main(int argc, char **argv) {
 			break;
 		case 'l':
 			printf("Lua script\n");
+			break;
+		case 'M':
+			if (optarg && strcmp(optarg, "D") != 0)
+				usage(argv[0]);
+			depmode = optarg ? 'D' : 'M';
 			break;
 		case 'o':
 			outfile = optarg;
@@ -110,8 +118,28 @@ main(int argc, char **argv) {
 
 	for (cur = first ; cur ; cur = cur->next) {
 		lua_newtable(L);
-		printf("Galvinising: %s -> %s\n", cur->name, cur->outfile);
+		if (depmode == 'M') {
+			galvinise_deps = stdout;
+		} else if (depmode == 'D') {
+			char *depfile = talloc_asprintf(cur, "%s.d", cur->outfile);
+			galvinise_deps = fopen(depfile, "w");
+			if (!galvinise_deps) {
+				perror(depfile);
+				exit(1);
+			}
+		}
+		if (galvinise_deps)
+			fprintf(galvinise_deps, "%s:", cur->outfile);
+		if (depmode == 'M')
+			cur->outfile = NULL;
+		else
+			printf("Galvinising: %s -> %s\n", cur->name, cur->outfile);
 		galvinise(cur);
+		if (galvinise_deps) {
+			fprintf(galvinise_deps, "\n");
+			if (galvinise_deps != stdout)
+				fclose(galvinise_deps);
+		}
 	}
 
 	exit(0);

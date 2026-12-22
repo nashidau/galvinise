@@ -1,6 +1,6 @@
 
 
-add_library(galvinise galv.c diskslurp.c blam_buf.c blam_direct.c blam_writev.c modules/css/colours.c)
+add_library(galvinise galv.c diskslurp.c blam_buf.c blam_direct.c blam_null.c blam_writev.c modules/css/colours.c)
 list(APPEND EXTRA_LIBS galvinise)
 
 
@@ -39,3 +39,20 @@ set_tests_properties(error_undefined PROPERTIES PASS_REGULAR_EXPRESSION
 	"\"INVALID\" not defined on errors/undefined.gvz:3\n")
 set_tests_properties(error_brace PROPERTIES PASS_REGULAR_EXPRESSION
 	"errors/brace.gvz:2:8: unterminated '{' in Lua block")
+
+# -M lists dependencies on stdout and writes no output; -MD writes the
+# output and the rule to <outfile>.d.
+set(DEPOUT ${CMAKE_CURRENT_BINARY_DIR}/deps-out)
+add_test(NAME deps_M
+	COMMAND galv -M test005.gvz test014.gvz
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(deps_M PROPERTIES PASS_REGULAR_EXPRESSION
+	"^test005: test005.gvz test004.gvz\ntest014: test014.gvz test014.include\n$")
+add_test(NAME deps_M_no_output
+	COMMAND sh -c "rm -f '${DEPOUT}' && '$<TARGET_FILE:galv>' -M -o '${DEPOUT}' test005.gvz && test ! -e '${DEPOUT}'"
+	WORKING_DIRECTORY ${ERRDIR})
+add_test(NAME deps_MD
+	COMMAND sh -c "rm -f '${DEPOUT}' '${DEPOUT}.d' && '$<TARGET_FILE:galv>' -MD -o '${DEPOUT}' test005.gvz && diff '${DEPOUT}' test005.expect && cat '${DEPOUT}.d'"
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(deps_MD PROPERTIES PASS_REGULAR_EXPRESSION
+	"deps-out: test005.gvz test004.gvz\n$")

@@ -156,6 +156,50 @@ START_TEST(test_galv_unterminated_comment) {
 	ck_assert_str_eq("a", out);
 } END_TEST
 
+/* Read back what was written to the dependency file, and stop listing. */
+static char *
+deps_get(void) {
+	static char buf[200];
+	size_t n;
+
+	rewind(galvinise_deps);
+	n = fread(buf, 1, sizeof(buf) - 1, galvinise_deps);
+	buf[n] = 0;
+	fclose(galvinise_deps);
+	galvinise_deps = NULL;
+	return buf;
+}
+
+// The input and everything it includes are listed; with no outfile,
+// nothing is written.
+START_TEST(test_galv_deps_include) {
+	struct galv_file job = { NULL, "test005.gvz", NULL };
+
+	ck_assert_int_eq(chdir("../tests"), 0);
+	galvinise_deps = tmpfile();
+	galvinise(&job);
+	ck_assert_str_eq(" test005.gvz test004.gvz", deps_get());
+} END_TEST
+
+// includeraw files are listed, and output is still produced.
+START_TEST(test_galv_deps_includeraw) {
+	char *out;
+
+	ck_assert_int_eq(chdir("../tests"), 0);
+	galvinise_deps = tmpfile();
+	out = galvinise_buf("a{{ includeraw 'test014.include' }}b", 0);
+	ck_assert_str_eq(" test014.include", deps_get());
+	ck_assert_str_eq("aInclude value of foo is: $foo\nb", out);
+} END_TEST
+
+// Without galvinise_deps set nothing is listed (and nothing crashes).
+START_TEST(test_galv_deps_off) {
+	struct galv_file job = { NULL, "test005.gvz", NULL };
+
+	ck_assert_int_eq(chdir("../tests"), 0);
+	ck_assert_ptr_eq(galvinise_deps, NULL);
+	galvinise(&job);
+} END_TEST
 
 START_TEST(test_galv_golden) {
 	struct galv_file *job;
@@ -234,6 +278,17 @@ Suite *galv_suite(void *ctx) {
 		tcase_add_exit_test(tc, test_galv_unterminated_string, 1);
 		tcase_add_exit_test(tc, test_galv_unbalanced_brace, 1);
 		tcase_add_test(tc, test_galv_unterminated_comment);
+	}
+	{
+		TCase *tc;
+
+		tc = tcase_create("Deps");
+		suite_add_tcase(s, tc);
+		tcase_add_checked_fixture(tc, setup_galv, release_galv);
+
+		tcase_add_test(tc, test_galv_deps_include);
+		tcase_add_test(tc, test_galv_deps_includeraw);
+		tcase_add_test(tc, test_galv_deps_off);
 	}
 	{
 		TCase *tc;

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Galvinise is a C11 templating library and CLI (`galv`) that embeds Lua. `galv foo.gvz` writes `foo` (the `.gvz` is removed from anywhere in the name; names without `.gvz` get `.out` appended). `-o <file>` sets the output for the next input file, and `-d/-D NAME=value` defines a value.
+Galvinise is a C11 templating library and CLI (`galv`) that embeds Lua. `galv foo.gvz` writes `foo` (the `.gvz` is removed from anywhere in the name; names without `.gvz` get `.out` appended). `-o <file>` sets the output for the next input file, and `-d/-D NAME=value` defines a value. `-M` prints a make rule (`out: in includes...`) per input to stdout and writes no output; `-MD` writes the output and puts the rule in `<outfile>.d`. Both work by rendering the template, because `include` names come from Lua.
 
 Dependencies: talloc, Lua 5.3 or newer (5.5 preferred), and `check` (unit tests). Onion (HTTP output) is optional.
 
@@ -41,10 +41,11 @@ CMake builds the `check` test binary only if pkg-config finds `check`. `ctest` r
   - `{{ lua }}` → `eval_lua`. `find_block_end` finds the closing `}}` by skipping Lua strings, long strings/comments and balanced `{ }`; a `}}` in a `--` line comment still ends the block: the result, if any, is written to the output.
   - `{-{ ... }-}` → comment (`slurp_comment`).
   - `$name` / `$a.b.c` → `eval_symbol` (`walk_symbol` walks dotted tables); `$f(args)` → `eval_inline`; `$$` or `$` + whitespace → literal `$`.
+  - Dependency listing: when the global `FILE *galvinise_deps` is set, `process_file` (input and `include`) and `includeraw` write ` <name>` to it for each file they open. `main.c` writes the `outfile:` target and the newline around it.
   - Lua builtins registered from C: `include`, `includeraw`, `Oraw` (see `methods[]`). Predefined symbols (`GALVINISE`, `GALVINISE_VERSION`, `PANTS`) come from `init_symbols`.
   - Errors: `struct galv_source` (a stack, one per file being processed, so includes can be reported) maps pointers to file:line. `eval_chunk` loads every Lua snippet with chunkname `@<file>` and pads it with newlines so Lua's line numbers equal template lines; `lua_error_handler` adds a traceback.
   - Public entry points (in `galvinise.h`): `galvinise(struct galv_file *)` (file list → files), `galvinise_buf` (buffer → talloc string), `galvinise_onion`.
-- **blam** (`blam.h`) is the output abstraction: a struct of function pointers (`write`, `write_string`, `flush`, `close`, `write_file`). Backends: `blam_direct.c` (file, the default `blam_init`), `blam_writev.c` (batched writev), `blam_buf.c` (in-memory, used by `galvinise_buf` and the tests), and `blam_onion.c` (HTTP response, only when `USE_ONION`). New output targets go here.
+- **blam** (`blam.h`) is the output abstraction: a struct of function pointers (`write`, `write_string`, `flush`, `close`, `write_file`). Backends: `blam_direct.c` (file, the default `blam_init`), `blam_null.c` (discards output; `galvinise()` uses it when `outfile` is NULL), `blam_writev.c` (batched writev), `blam_buf.c` (in-memory, used by `galvinise_buf` and the tests), and `blam_onion.c` (HTTP response, only when `USE_ONION`). New output targets go here.
 - `src/diskslurp.c` reads input files into memory.
 - `src/modules/css/colours.c` is a Lua module (`rgb`, `rgba`, colour manipulation) registered by `colours_init(L)` in `galvinise_init`. Its user documentation is in `colours.md`.
 - Memory is managed with talloc contexts throughout.
@@ -54,3 +55,4 @@ CMake builds the `check` test binary only if pkg-config finds `check`. `ctest` r
 - A Lua error in `{{ }}` or `$f()`, an undefined `$symbol`, or an unclosed `{{` is reported via `report_error` and then calls `exit(1)` from inside the library.
 - An unclosed `$f(` still scans past the end of the buffer (`extract_symbol`).
 - `-l` and `-v` are parsed but not implemented.
+- All options are parsed before any input file, so only the last `-o` counts, and it applies to the first input.

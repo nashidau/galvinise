@@ -38,6 +38,7 @@ srcs-y=galv.o
 srcs-y+=diskslurp.o
 srcs-y+=blam_buf.o
 srcs-y+=blam_direct.o
+srcs-y+=blam_null.o
 srcs-y+=blam_writev.o
 srcs-y+=modules/css/colours.o
 srcs-${USE_ONION}+= blam_onion.o
