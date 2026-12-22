@@ -192,6 +192,19 @@ START_TEST(test_galv_deps_includeraw) {
 	ck_assert_str_eq("aInclude value of foo is: $foo\nb", out);
 } END_TEST
 
+// Modules loaded with require are listed, each time they are required
+// (even if already loaded); built in modules are not.
+START_TEST(test_galv_deps_require) {
+	char *out;
+
+	ck_assert_int_eq(chdir("../tests"), 0);
+	galvinise_deps = tmpfile();
+	out = galvinise_buf("{{ return require('test024').greeting }}"
+			"{{ require 'string' }}{{ require 'test024' }}", 0);
+	ck_assert_str_eq(" ./test024.lua ./test024.lua", deps_get());
+	ck_assert_str_eq("Hello from a module", out);
+} END_TEST
+
 // Without galvinise_deps set nothing is listed (and nothing crashes).
 START_TEST(test_galv_deps_off) {
 	struct galv_file job = { NULL, "test005.gvz", NULL };
@@ -288,6 +301,7 @@ Suite *galv_suite(void *ctx) {
 
 		tcase_add_test(tc, test_galv_deps_include);
 		tcase_add_test(tc, test_galv_deps_includeraw);
+		tcase_add_test(tc, test_galv_deps_require);
 		tcase_add_test(tc, test_galv_deps_off);
 	}
 	{

@@ -44,6 +44,7 @@ static struct predef_symbols {
 
 static int galv_lua_include(lua_State *L);
 static int galv_lua_includeraw(lua_State *L);
+static int galv_lua_require(lua_State *L);
 static int galv_lua_outraw(lua_State *L);
 
 static int process_file(struct blam *, const char *infilename);
@@ -158,6 +159,11 @@ init_symbols(void) {
 		lua_pushcfunction(L, methods[i].func);
 		lua_setglobal(L, methods[i].name);
 	}
+
+	// Wrap require, so the files it loads are listed as dependencies
+	lua_getglobal(L, "require");
+	lua_pushcclosure(L, galv_lua_require, 1);
+	lua_setglobal(L, "require");
 
 	return 0;
 }
@@ -1044,6 +1050,41 @@ galv_lua_include(lua_State *L) {
 
 	lua_pushboolean(L, 1);
 	return 1;
+}
+
+/**
+ * require(), as Lua's own (the upvalue), but also lists the module's file
+ * as a dependency.  The file is found with package.searchpath, so it is
+ * listed even if an earlier template already loaded the module.
+ */
+static int
+galv_lua_require(lua_State *L) {
+	static const char *paths[] = { "path", "cpath" };
+	int i, n;
+
+	luaL_checkstring(L, 1);
+	lua_settop(L, 1);
+	lua_pushvalue(L, lua_upvalueindex(1));
+	lua_pushvalue(L, 1);
+	lua_call(L, 1, LUA_MULTRET);
+	n = lua_gettop(L) - 1;
+
+	if (galvinise_deps) {
+		lua_getglobal(L, "package");
+		for (i = 0 ; i < 2 ; i ++) {
+			lua_getfield(L, -1, "searchpath");
+			lua_pushvalue(L, 1);
+			lua_getfield(L, -3, paths[i]);
+			lua_call(L, 2, 1);
+			if (lua_isstring(L, -1)) {
+				fprintf(galvinise_deps, " %s", lua_tostring(L, -1));
+				break;
+			}
+			lua_pop(L, 1);
+		}
+		lua_settop(L, n + 1);
+	}
+	return n;
 }
 
 /**

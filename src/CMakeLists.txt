@@ -48,6 +48,12 @@ add_test(NAME deps_M
 	WORKING_DIRECTORY ${ERRDIR})
 set_tests_properties(deps_M PROPERTIES PASS_REGULAR_EXPRESSION
 	"^test005: test005.gvz test004.gvz\ntest014: test014.gvz test014.include\n$")
+# -MP adds an empty rule for each dependency; a file is listed only once.
+add_test(NAME deps_MP
+	COMMAND galv -M -MP test005.gvz test024.gvz
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(deps_MP PROPERTIES PASS_REGULAR_EXPRESSION
+	"^test005: test005.gvz test004.gvz\n\ntest004.gvz:\ntest024: test024.gvz ./test024.lua\n\n./test024.lua:\n$")
 add_test(NAME deps_M_no_output
 	COMMAND sh -c "rm -f '${DEPOUT}' && '$<TARGET_FILE:galv>' -M -o '${DEPOUT}' test005.gvz && test ! -e '${DEPOUT}'"
 	WORKING_DIRECTORY ${ERRDIR})

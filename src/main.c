@@ -28,6 +28,43 @@ static char *get_name(void *ctx, const char *name);
 
 int process_file(struct blam *, struct galv_file *);
 
+/*
+ * Write the make rule for target: deps is " input dep...", and a file
+ * read more than once is listed once.  With phony, also write an empty
+ * rule for each dependency other than the input, as gcc -MP does, so make
+ * does not fail if one is removed.
+ */
+static void
+write_deps(const char *depfile, const char *target, char *deps, bool phony) {
+	FILE *fp = stdout;
+	char **files = NULL;
+	char *dep;
+	int i, n = 0;
+
+	for (dep = strtok(deps, " ") ; dep ; dep = strtok(NULL, " ")) {
+		for (i = 0 ; i < n && strcmp(files[i], dep) != 0 ; i ++)
+			;
+		if (i < n)
+			continue;
+		files = talloc_realloc(NULL, files, char *, n + 1);
+		files[n ++] = dep;
+	}
+
+	if (depfile && !(fp = fopen(depfile, "w"))) {
+		perror(depfile);
+		exit(1);
+	}
+	fprintf(fp, "%s:", target);
+	for (i = 0 ; i < n ; i ++)
+		fprintf(fp, " %s", files[i]);
+	fprintf(fp, "\n");
+	for (i = 1 ; phony && i < n ; i ++)
+		fprintf(fp, "\n%s:\n", files[i]);
+	if (fp != stdout)
+		fclose(fp);
+	talloc_free(files);
+}
+
 /* Add an input file after cur, using (and clearing) *outfile if set. */
 static struct galv_file *
 add_file(struct galv_file *cur, const char *name, const char **outfile) {
@@ -58,6 +95,7 @@ usage(const char *command) {
 	printf(" -d VAR=value Define a value\n");
 	printf(" -M Print make dependencies to stdout; write no output files\n");
 	printf(" -MD Also write make dependencies to <outfile>.d\n");
+	printf(" -MP With -M or -MD, add an empty rule for each dependency\n");
 	printf(" -l <Lua> Lua code to be executed\n");
 	printf(" -o <outfile> Where to write the output\n");
 	printf(" -h Help\n");
@@ -83,6 +121,7 @@ main(int argc, char **argv) {
 	lua_State *L;
 	const char *outfile = NULL;
 	char depmode = 0;	// 'M' for -M, 'D' for -MD
+	bool phony = false;	// -MP
 	
 	L = galvinise_init(&argc, argv);
 
@@ -102,9 +141,14 @@ main(int argc, char **argv) {
 			printf("Lua script\n");
 			break;
 		case 'M':
-			if (optarg && strcmp(optarg, "D") != 0)
+			if (!optarg)
+				depmode = 'M';
+			else if (strcmp(optarg, "D") == 0)
+				depmode = 'D';
+			else if (strcmp(optarg, "P") == 0)
+				phony = true;
+			else
 				usage(argv[0]);
-			depmode = optarg ? 'D' : 'M';
 			break;
 		case 'o':
 			outfile = optarg;
@@ -137,28 +181,27 @@ main(int argc, char **argv) {
 	}
 
 	for (cur = first ; cur ; cur = cur->next) {
+		const char *target = cur->outfile;
+		char *deps = NULL;
+		size_t depslen;
+
 		lua_newtable(L);
-		if (depmode == 'M') {
-			galvinise_deps = stdout;
-		} else if (depmode == 'D') {
-			char *depfile = talloc_asprintf(cur, "%s.d", cur->outfile);
-			galvinise_deps = fopen(depfile, "w");
-			if (!galvinise_deps) {
-				perror(depfile);
-				exit(1);
-			}
-		}
-		if (galvinise_deps)
-			fprintf(galvinise_deps, "%s:", cur->outfile);
+		// Collect the names first, so -MP can use them, and a failed
+		// run leaves no half-written rule
+		if (depmode)
+			galvinise_deps = open_memstream(&deps, &depslen);
 		if (depmode == 'M')
 			cur->outfile = NULL;
 		else
 			printf("Galvinising: %s -> %s\n", cur->name, cur->outfile);
 		galvinise(cur);
-		if (galvinise_deps) {
-			fprintf(galvinise_deps, "\n");
-			if (galvinise_deps != stdout)
-				fclose(galvinise_deps);
+		if (depmode) {
+			fclose(galvinise_deps);
+			galvinise_deps = NULL;
+			write_deps(depmode == 'D' ?
+					talloc_asprintf(cur, "%s.d", target) : NULL,
+					target, deps, phony);
+			free(deps);
 		}
 	}
 
