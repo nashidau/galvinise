@@ -34,7 +34,7 @@ blam_direct_init(void *ctx, const char *file) {
 	} else {
 		blam->fd = creat(file, 0666);
 		if (blam->fd == -1) {
-			perror("creat()");
+			perror(file);
 			return NULL;
 		}
 	}

@@ -194,7 +194,8 @@ main(int argc, char **argv) {
 			cur->outfile = NULL;
 		else
 			printf("Galvinising: %s -> %s\n", cur->name, cur->outfile);
-		galvinise(cur);
+		if (galvinise(cur))
+			exit(1);
 		if (depmode) {
 			fclose(galvinise_deps);
 			galvinise_deps = NULL;

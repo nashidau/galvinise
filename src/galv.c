@@ -171,6 +171,7 @@ init_symbols(void) {
 int
 galvinise(struct galv_file *inputfile) {
 	struct blam *blam;
+	int rv;
 
 	if (lua_gettop(L) < 1 || !lua_istable(L, -1)) {
 		lua_newtable(L);
@@ -184,21 +185,33 @@ galvinise(struct galv_file *inputfile) {
 	lua_setmetatable(L,  -2);
 	gref = luaL_ref(L, LUA_REGISTRYINDEX);
 
+	// Check the input first, so a missing one leaves no empty output
+	if (access(inputfile->name, R_OK) != 0) {
+		fprintf(stderr, "Unable to open '%s': %s\n",
+				inputfile->name, strerror(errno));
+		luaL_unref(L, LUA_REGISTRYINDEX, gref);
+		return -1;
+	}
+
 	if (inputfile->outfile)
 		blam = blam_init(inputfile, inputfile->outfile);
 	else
 		blam = blam_null_init(inputfile);
+	if (!blam) {
+		luaL_unref(L, LUA_REGISTRYINDEX, gref);
+		return -1;
+	}
 	// FIXME: Should be in the registry
 	lua_pushlightuserdata(L, blam);
 	lua_setglobal(L, "blam");
 
-	process_file(blam, inputfile->name);
+	rv = process_file(blam, inputfile->name);
 
 	lua_pushnil(L);
 	lua_setglobal(L, "blam");
 
 	blam->close(blam);
-	return 0;
+	return rv;
 }
 
 #if USE_ONION

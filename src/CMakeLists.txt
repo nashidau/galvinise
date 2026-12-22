@@ -71,3 +71,15 @@ add_test(NAME output_trailing
 	COMMAND galv test001.gvz -o /dev/null
 	WORKING_DIRECTORY ${ERRDIR})
 set_tests_properties(output_trailing PROPERTIES WILL_FAIL TRUE)
+
+# An output that cannot be created is an error, not a crash.
+add_test(NAME output_no_dir
+	COMMAND sh -c "'$<TARGET_FILE:galv>' -o no/such/dir/out test001.gvz; echo rc=$?"
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(output_no_dir PROPERTIES PASS_REGULAR_EXPRESSION
+	"no/such/dir/out: No such file or directory.*rc=1")
+add_test(NAME input_missing
+	COMMAND sh -c "rm -f '${DEPOUT}' && '$<TARGET_FILE:galv>' -o '${DEPOUT}' no-such-input.gvz; echo rc=$?; test -e '${DEPOUT}' && echo output-created"
+	WORKING_DIRECTORY ${ERRDIR})
+set_tests_properties(input_missing PROPERTIES PASS_REGULAR_EXPRESSION
+	"Unable to open 'no-such-input.gvz': No such file or directory.*rc=1\n$")
